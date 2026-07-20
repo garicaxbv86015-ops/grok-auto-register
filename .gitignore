@@ -1,0 +1,36 @@
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+.venv/
+venv/
+env/
+
+accounts_*.txt
+mail_credentials.txt
+*.txt
+!requirements.txt
+
+cpa_auths/
+grok_accounts/
+screenshots/
+
+config.json
+config.local.json
+
+*.log
+.DS_Store
+.idea/
+.vscode/
+.claude/
+
+# Local cert dumps / one-off patch scripts
+cacert.pem
+_tmp*.py
+
+# Accidental nested clone of this repo
+/grok-auto-register/
+
+DrissionPage/
+autoPortData/
