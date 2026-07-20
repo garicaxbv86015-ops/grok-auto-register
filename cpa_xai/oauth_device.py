@@ -1,6 +1,10 @@
 """xAI OAuth device-code grant (Grok CLI / CPA client).
 
 Endpoints from https://auth.x.ai/.well-known/openid-configuration
+
+Aligned with xai-org/grok-build device flow:
+  crates/codegen/xai-grok-shell/src/auth/device_code.rs
+  crates/codegen/xai-grok-shell/src/auth/config.rs (default_oauth2_scopes)
 """
 
 from __future__ import annotations
@@ -16,11 +20,38 @@ from typing import Any, Callable
 from .proxyutil import resolve_proxy
 
 # Keep in sync with CLIProxyAPI internal/auth/xai/types.go
+# and xai-org/grok-build GrokComConfig::default() client_id.
 CLIENT_ID = "b1a00492-073a-47ea-816f-4c329264a828"
 ISSUER = "https://auth.x.ai"
 DEVICE_CODE_URL = "https://auth.x.ai/oauth2/device/code"
 TOKEN_URL = "https://auth.x.ai/oauth2/token"
-SCOPE = "openid profile email offline_access grok-cli:access api:access"
+
+# Frozen OAuth2 scope contract from grok-build default_oauth2_scopes().
+# Existing official tokens carry exactly this set.
+DEFAULT_OAUTH2_SCOPES: tuple[str, ...] = (
+    "openid",
+    "profile",
+    "email",
+    "offline_access",
+    "grok-cli:access",
+    "api:access",
+    "conversations:read",
+    "conversations:write",
+    "workspaces:read",
+    "workspaces:write",
+)
+SCOPE = " ".join(DEFAULT_OAUTH2_SCOPES)
+
+# Official device-code form field (DEFAULT_OAUTH2_REFERRER = "grok-build").
+OAUTH2_REFERRER = "grok-build"
+
+# Match xai-grok-version package (Cargo.toml) used by official CLI headers.
+CLIENT_VERSION = "0.2.106"
+
+# Official ClientSurface: "ui" | "cli" | "headless".
+# Use "cli" for browser-assisted mint (human-completable), not "headless"
+# (metrics bucket for flows that never reach consent).
+DEFAULT_CLIENT_SURFACE = "cli"
 
 LogFn = Callable[[str], None]
 
@@ -87,6 +118,30 @@ def _is_transient_net_error(exc: BaseException) -> bool:
     return False
 
 
+def _normalize_client_surface(client_surface: str | None) -> str:
+    surface = (client_surface or DEFAULT_CLIENT_SURFACE).strip().lower()
+    if surface not in ("ui", "cli", "headless"):
+        return DEFAULT_CLIENT_SURFACE
+    return surface
+
+
+def _oauth_request_headers(
+    *,
+    client_surface: str = DEFAULT_CLIENT_SURFACE,
+) -> dict[str, str]:
+    """Headers official grok-build sends on device-code and token poll POSTs."""
+    surface = _normalize_client_surface(client_surface)
+    return {
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Accept": "application/json",
+        # Official segments device-flow success by client version.
+        "x-grok-client-version": CLIENT_VERSION,
+        # Official separates human-completable logins from headless automation.
+        "x-grok-client-surface": surface,
+        "User-Agent": f"grok-shell/{CLIENT_VERSION} (linux; x86_64)",
+    }
+
+
 def _post_form(
     url: str,
     form: dict[str, str],
@@ -95,17 +150,14 @@ def _post_form(
     proxy: str | None = None,
     retries: int = 0,
     retry_sleep: float = 1.5,
+    client_surface: str = DEFAULT_CLIENT_SURFACE,
 ) -> tuple[int, dict[str, Any] | str]:
     data = urllib.parse.urlencode(form).encode("utf-8")
     req = urllib.request.Request(
         url,
         data=data,
         method="POST",
-        headers={
-            "Content-Type": "application/x-www-form-urlencoded",
-            "Accept": "application/json",
-            "User-Agent": "grok-reg-cpa-xai-minter/1.0",
-        },
+        headers=_oauth_request_headers(client_surface=client_surface),
     )
     last: BaseException | None = None
     attempts = max(int(retries), 0) + 1
@@ -163,16 +215,27 @@ def request_device_code(
     *,
     client_id: str = CLIENT_ID,
     scope: str = SCOPE,
+    referrer: str = OAUTH2_REFERRER,
+    client_surface: str = DEFAULT_CLIENT_SURFACE,
     timeout: float = 30.0,
     proxy: str | None = None,
 ) -> DeviceCodeSession:
+    """POST /oauth2/device/code — same form/headers as official grok-build."""
+    # Official form: client_id + scope + referrer=grok-build
+    # (device_code.rs request_device_code).
+    form: dict[str, str] = {
+        "client_id": client_id,
+        "scope": (scope or SCOPE).strip() or SCOPE,
+        "referrer": (referrer or OAUTH2_REFERRER).strip() or OAUTH2_REFERRER,
+    }
     status, body = _post_form(
         DEVICE_CODE_URL,
-        {"client_id": client_id, "scope": scope},
+        form,
         timeout=timeout,
         proxy=proxy,
         retries=2,
         retry_sleep=1.0,
+        client_surface=client_surface,
     )
     if status != 200 or not isinstance(body, dict):
         raise OAuthDeviceError(f"device code request failed HTTP {status}: {body!r}")
@@ -207,12 +270,15 @@ def poll_device_token(
     log: LogFn | None = None,
     cancel: Callable[[], bool] | None = None,
     proxy: str | None = None,
+    client_surface: str = DEFAULT_CLIENT_SURFACE,
 ) -> TokenResult:
     """Poll token endpoint until authorized or expired.
 
     Transient proxy/TLS errors (Broken pipe, SSL EOF, timeouts) are retried
     until the device-code deadline so a successful browser consent is not
     wasted by a single flaky poll.
+
+    Poll POSTs carry the same x-grok-client-* headers as official device_code.rs.
     """
     log = log or _noop_log
     deadline = time.time() + max(expires_in - 5, 30)
@@ -234,6 +300,7 @@ def poll_device_token(
                 proxy=proxy,
                 retries=2,
                 retry_sleep=1.0,
+                client_surface=client_surface,
             )
             net_streak = 0
         except BaseException as e:  # noqa: BLE001
