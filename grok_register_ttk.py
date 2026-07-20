@@ -109,12 +109,15 @@ DEFAULT_CONFIG = {
     "cpa_server_user": "root",
     "cpa_server_password": "",
     "cpa_server_auth_dir": "",
+    # 推送开关：勾选才推；可只推一侧或两侧都推（仍需配齐对应 URL/Token）
+    "cpa_upload_enabled": True,
     "cpa_import_grok_url": "",
     "cpa_import_grok_api_key": "",
     "cpa_import_grok_cookie": "",
     "cpa_cap_proxy_url": "",
     "cpa_cap_priority": 0,
     # grok2api account-imports（与 CPA cap 可同时上传）
+    "grok2api_upload_enabled": True,
     "grok2api_upload_url": "",
     "grok2api_upload_api_key": "",
     "grok2api_upload_timeout_sec": 30,
@@ -727,16 +730,22 @@ def upload_account_to_grok2api(account, log_callback=None, *, url=None, api_key=
 def maybe_upload_exported_account(account=None, cpa_path=None, log_callback=None, cfg=None):
     """注册/重登成功后：按配置同时尝试 CPA(cap) + grok2api 上传。
 
-    - CPA：需要 cpa_import_grok_url + cpa_import_grok_api_key + cpa_path
-    - grok2api：需要 grok2api_upload_url + account 五字段（api_key 可选，空则不带鉴权）
-    任一侧缺配置则跳过该侧；异常只记日志。不删除本地文件。
+    - 开关：cpa_upload_enabled / grok2api_upload_enabled（勾选才推该侧）
+    - CPA：开关开 + cpa_import_grok_url + cpa_import_grok_api_key + cpa_path
+    - grok2api：开关开 + grok2api_upload_url + account 五字段（api_key 可选，空则不带鉴权）
+    两侧独立：只勾一侧只推一侧，都勾则都推；缺配置则跳过该侧。
+    异常只记日志。不删除本地文件。
     """
     cfg = cfg or config
     results = {"cpa": None, "grok2api": None}
 
+    cpa_enabled = bool(cfg.get("cpa_upload_enabled", True))
     cpa_url = str(cfg.get("cpa_import_grok_url", "") or "").strip()
     cpa_key = str(cfg.get("cpa_import_grok_api_key", "") or "").strip()
-    if cpa_path and cpa_url and cpa_key:
+    if not cpa_enabled:
+        if log_callback and cpa_path:
+            log_callback("[cpa] 推送到 CPA 未勾选，跳过 cap 上传")
+    elif cpa_path and cpa_url and cpa_key:
         try:
             results["cpa"] = upload_cpa_to_cap_management(
                 cpa_path,
@@ -752,9 +761,13 @@ def maybe_upload_exported_account(account=None, cpa_path=None, log_callback=None
     elif log_callback and cpa_path and (cpa_url or cpa_key):
         log_callback("[cpa] 未配齐 cpa_import_grok_url / cpa_import_grok_api_key，跳过 cap 上传")
 
+    g2_enabled = bool(cfg.get("grok2api_upload_enabled", True))
     g_url = str(cfg.get("grok2api_upload_url", "") or "").strip()
     g_key = str(cfg.get("grok2api_upload_api_key", "") or "").strip()
-    if account and g_url:
+    if not g2_enabled:
+        if log_callback and account:
+            log_callback("[grok2api] 推送到 grok2api 未勾选，跳过上传")
+    elif account and g_url:
         try:
             # 上传用的 proxy_url 统一取 cap 代理（可被 account 已有值覆盖）
             acc = dict(account)
@@ -3655,47 +3668,61 @@ class GrokRegisterGUI:
         self.cpa_cap_priority_entry = tk_entry(config_frame, textvariable=self.cpa_cap_priority_var, width=10)
         add_field(self.cpa_cap_priority_entry, 8, 3, sticky=tk.W)
 
-        add_label(9, 0, "CPA 接口地址:")
+        add_label(9, 0, "推送目标:")
+        self.cpa_upload_enabled_var = tk.BooleanVar(value=bool(config.get("cpa_upload_enabled", True)))
+        self.cpa_upload_enabled_check = tk_checkbutton(
+            config_frame, text="推送到 CPA", variable=self.cpa_upload_enabled_var
+        )
+        add_field(self.cpa_upload_enabled_check, 9, 1, sticky=tk.W)
+        self.grok2api_upload_enabled_var = tk.BooleanVar(
+            value=bool(config.get("grok2api_upload_enabled", True))
+        )
+        self.grok2api_upload_enabled_check = tk_checkbutton(
+            config_frame, text="推送到 grok2api", variable=self.grok2api_upload_enabled_var
+        )
+        add_field(self.grok2api_upload_enabled_check, 9, 3, sticky=tk.W)
+
+        add_label(10, 0, "CPA 接口地址:")
         self.cpa_import_grok_url_var = tk.StringVar(value=str(config.get("cpa_import_grok_url", "")))
         self.cpa_import_grok_url_entry = tk_entry(config_frame, textvariable=self.cpa_import_grok_url_var, width=72)
-        add_field(self.cpa_import_grok_url_entry, 9, 1, columnspan=3)
+        add_field(self.cpa_import_grok_url_entry, 10, 1, columnspan=3)
 
-        add_label(10, 0, "CPA 接口 Token:")
+        add_label(11, 0, "CPA 接口 Token:")
         self.cpa_import_grok_api_key_var = tk.StringVar(value=str(config.get("cpa_import_grok_api_key", "")))
         self.cpa_import_grok_api_key_entry = tk_entry(config_frame, textvariable=self.cpa_import_grok_api_key_var, width=72, show="*")
-        add_field(self.cpa_import_grok_api_key_entry, 10, 1, columnspan=3)
+        add_field(self.cpa_import_grok_api_key_entry, 11, 1, columnspan=3)
 
-        add_label(11, 0, "grok2api 接口地址:")
+        add_label(12, 0, "grok2api 接口地址:")
         self.grok2api_upload_url_var = tk.StringVar(value=str(config.get("grok2api_upload_url", "")))
         self.grok2api_upload_url_entry = tk_entry(config_frame, textvariable=self.grok2api_upload_url_var, width=72)
-        add_field(self.grok2api_upload_url_entry, 11, 1, columnspan=3)
+        add_field(self.grok2api_upload_url_entry, 12, 1, columnspan=3)
 
-        add_label(12, 0, "grok2api Token(可选):")
+        add_label(13, 0, "grok2api Token(可选):")
         self.grok2api_upload_api_key_var = tk.StringVar(value=str(config.get("grok2api_upload_api_key", "")))
         self.grok2api_upload_api_key_entry = tk_entry(config_frame, textvariable=self.grok2api_upload_api_key_var, width=72, show="*")
-        add_field(self.grok2api_upload_api_key_entry, 12, 1, columnspan=3)
+        add_field(self.grok2api_upload_api_key_entry, 13, 1, columnspan=3)
 
-        add_label(13, 0, "outlook 账户文件:")
+        add_label(14, 0, "outlook 账户文件:")
         self.outlook_accounts_file_var = tk.StringVar(value=config.get("outlook_accounts_file", ""))
         self.outlook_accounts_file_entry = tk_entry(config_frame, textvariable=self.outlook_accounts_file_var, width=58)
-        add_field(self.outlook_accounts_file_entry, 13, 1, columnspan=2)
+        add_field(self.outlook_accounts_file_entry, 14, 1, columnspan=2)
         self.outlook_browse_btn = tk_button(config_frame, text="浏览...", command=self._browse_outlook_file)
-        add_field(self.outlook_browse_btn, 13, 3)
+        add_field(self.outlook_browse_btn, 14, 3)
 
-        add_label(14, 0, "outlook used 目录:")
+        add_label(15, 0, "outlook used 目录:")
         self.outlook_used_dir_var = tk.StringVar(value=config.get("outlook_used_dir", ""))
         self.outlook_used_dir_entry = tk_entry(config_frame, textvariable=self.outlook_used_dir_var, width=58)
-        add_field(self.outlook_used_dir_entry, 14, 1, columnspan=2)
-        add_label(14, 3, "(留空=账户文件同目录 outlook_used/)")
+        add_field(self.outlook_used_dir_entry, 15, 1, columnspan=2)
+        add_label(15, 3, "(留空=账户文件同目录 outlook_used/)")
 
-        add_label(15, 0, "重登账户文件:")
+        add_label(16, 0, "重登账户文件:")
         self.relogin_accounts_file_var = tk.StringVar(value=config.get("relogin_accounts_file", ""))
         self.relogin_accounts_file_entry = tk_entry(config_frame, textvariable=self.relogin_accounts_file_var, width=58)
-        add_field(self.relogin_accounts_file_entry, 15, 1, columnspan=2)
+        add_field(self.relogin_accounts_file_entry, 16, 1, columnspan=2)
         self.relogin_browse_btn = tk_button(config_frame, text="浏览...", command=self._browse_relogin_file)
-        add_field(self.relogin_browse_btn, 15, 3)
+        add_field(self.relogin_browse_btn, 16, 3)
 
-        add_label(16, 0, "重登数量:")
+        add_label(17, 0, "重登数量:")
         self.relogin_count_var = tk.StringVar(value=str(config.get("relogin_count", 1)))
         self.relogin_count_spinbox = tk.Spinbox(
             config_frame,
@@ -3711,14 +3738,14 @@ class GrokRegisterGUI:
             disabledforeground=UI_MUTED_FG,
             relief=tk.SOLID,
         )
-        add_field(self.relogin_count_spinbox, 16, 1, sticky=tk.W)
-        add_label(16, 2, "(proxy_url=上方代理地址)")
+        add_field(self.relogin_count_spinbox, 17, 1, sticky=tk.W)
+        add_label(17, 2, "(proxy_url=上方代理地址)")
 
-        add_label(17, 0, "重登 used 目录:")
+        add_label(18, 0, "重登 used 目录:")
         self.relogin_used_dir_var = tk.StringVar(value=config.get("relogin_used_dir", ""))
         self.relogin_used_dir_entry = tk_entry(config_frame, textvariable=self.relogin_used_dir_var, width=58)
-        add_field(self.relogin_used_dir_entry, 17, 1, columnspan=2)
-        add_label(17, 3, "(成功后移出池子)")
+        add_field(self.relogin_used_dir_entry, 18, 1, columnspan=2)
+        add_label(18, 3, "(成功后移出池子)")
 
         btn_frame = tk.Frame(main_frame, bg=UI_BG)
         btn_frame.grid(row=1, column=0, sticky=tk.EW, pady=(0, 6))
@@ -3884,8 +3911,10 @@ class GrokRegisterGUI:
         except Exception:
             self.log("[!] cap 优先级无效，使用默认 0")
             config["cpa_cap_priority"] = 0
+        config["cpa_upload_enabled"] = bool(self.cpa_upload_enabled_var.get())
         config["cpa_import_grok_url"] = self.cpa_import_grok_url_var.get().strip()
         config["cpa_import_grok_api_key"] = self.cpa_import_grok_api_key_var.get().strip()
+        config["grok2api_upload_enabled"] = bool(self.grok2api_upload_enabled_var.get())
         config["grok2api_upload_url"] = self.grok2api_upload_url_var.get().strip()
         config["grok2api_upload_api_key"] = self.grok2api_upload_api_key_var.get().strip()
         config["outlook_accounts_file"] = self.outlook_accounts_file_var.get().strip()
@@ -3995,8 +4024,10 @@ class GrokRegisterGUI:
             config["cpa_cap_priority"] = int(self.cpa_cap_priority_var.get().strip() or "0")
         except Exception:
             config["cpa_cap_priority"] = 0
+        config["cpa_upload_enabled"] = bool(self.cpa_upload_enabled_var.get())
         config["cpa_import_grok_url"] = self.cpa_import_grok_url_var.get().strip()
         config["cpa_import_grok_api_key"] = self.cpa_import_grok_api_key_var.get().strip()
+        config["grok2api_upload_enabled"] = bool(self.grok2api_upload_enabled_var.get())
         config["grok2api_upload_url"] = self.grok2api_upload_url_var.get().strip()
         config["grok2api_upload_api_key"] = self.grok2api_upload_api_key_var.get().strip()
         config.pop("cpa_upload_mode", None)

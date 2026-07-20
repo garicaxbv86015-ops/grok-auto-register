@@ -222,6 +222,8 @@ class DualUploadGateTests(unittest.TestCase):
             "proxy_url": "socks5://172.18.0.1:12091",
         }
         cfg = {
+            "cpa_upload_enabled": True,
+            "grok2api_upload_enabled": True,
             "cpa_import_grok_url": "http://cpa/auth-files",
             "cpa_import_grok_api_key": "cpa-key",
             "grok2api_upload_url": "http://g2/api/admin/v1/account-imports",
@@ -243,6 +245,8 @@ class DualUploadGateTests(unittest.TestCase):
     def test_maybe_upload_cpa_only(self):
         cpa_calls, g2_calls = [], []
         cfg = {
+            "cpa_upload_enabled": True,
+            "grok2api_upload_enabled": True,
             "cpa_import_grok_url": "http://cpa/auth-files",
             "cpa_import_grok_api_key": "cpa-key",
             "grok2api_upload_url": "",
@@ -266,6 +270,8 @@ class DualUploadGateTests(unittest.TestCase):
     def test_maybe_upload_grok2api_only(self):
         cpa_calls, g2_calls = [], []
         cfg = {
+            "cpa_upload_enabled": True,
+            "grok2api_upload_enabled": True,
             "cpa_import_grok_url": "",
             "cpa_import_grok_api_key": "",
             "grok2api_upload_url": "http://g2/import",
@@ -291,6 +297,8 @@ class DualUploadGateTests(unittest.TestCase):
         """上游取消鉴权时：只配 url、api_key 为空也应触发上传。"""
         g2_calls = []
         cfg = {
+            "cpa_upload_enabled": True,
+            "grok2api_upload_enabled": True,
             "cpa_import_grok_url": "",
             "cpa_import_grok_api_key": "",
             "grok2api_upload_url": "http://g2/import",
@@ -308,6 +316,70 @@ class DualUploadGateTests(unittest.TestCase):
         self.assertEqual(len(g2_calls), 1)
         self.assertEqual(g2_calls[0][1].get("api_key"), "")
         self.assertTrue(results["grok2api"])
+
+    def test_maybe_upload_respects_disabled_flags(self):
+        """两侧 URL 都配齐，但未勾选的一侧不推送。"""
+        cpa_calls, g2_calls = [], []
+        account = {
+            "email": "a@example.com",
+            "access_token": "at",
+            "refresh_token": "rt",
+            "sso_token": "sso",
+            "proxy_url": "socks5://x:1",
+        }
+        base = {
+            "cpa_import_grok_url": "http://cpa/auth-files",
+            "cpa_import_grok_api_key": "cpa-key",
+            "grok2api_upload_url": "http://g2/import",
+            "grok2api_upload_api_key": "g2-key",
+            "cpa_cap_proxy_url": "socks5://x:1",
+        }
+
+        # 只勾 CPA
+        cfg_cpa = {**base, "cpa_upload_enabled": True, "grok2api_upload_enabled": False}
+        with patch.object(app, "upload_cpa_to_cap_management",
+                          side_effect=lambda *a, **k: cpa_calls.append((a, k)) or True), \
+                patch.object(app, "upload_account_to_grok2api",
+                             side_effect=lambda *a, **k: g2_calls.append((a, k)) or True):
+            results = app.maybe_upload_exported_account(
+                account=account, cpa_path=self.local_path, cfg=cfg_cpa, log_callback=lambda m: None
+            )
+        self.assertEqual(len(cpa_calls), 1)
+        self.assertEqual(len(g2_calls), 0)
+        self.assertTrue(results["cpa"])
+        self.assertIsNone(results["grok2api"])
+
+        # 只勾 grok2api
+        cpa_calls.clear()
+        g2_calls.clear()
+        cfg_g2 = {**base, "cpa_upload_enabled": False, "grok2api_upload_enabled": True}
+        with patch.object(app, "upload_cpa_to_cap_management",
+                          side_effect=lambda *a, **k: cpa_calls.append((a, k)) or True), \
+                patch.object(app, "upload_account_to_grok2api",
+                             side_effect=lambda *a, **k: g2_calls.append((a, k)) or True):
+            results = app.maybe_upload_exported_account(
+                account=account, cpa_path=self.local_path, cfg=cfg_g2, log_callback=lambda m: None
+            )
+        self.assertEqual(len(cpa_calls), 0)
+        self.assertEqual(len(g2_calls), 1)
+        self.assertIsNone(results["cpa"])
+        self.assertTrue(results["grok2api"])
+
+        # 都不勾
+        cpa_calls.clear()
+        g2_calls.clear()
+        cfg_none = {**base, "cpa_upload_enabled": False, "grok2api_upload_enabled": False}
+        with patch.object(app, "upload_cpa_to_cap_management",
+                          side_effect=lambda *a, **k: cpa_calls.append((a, k)) or True), \
+                patch.object(app, "upload_account_to_grok2api",
+                             side_effect=lambda *a, **k: g2_calls.append((a, k)) or True):
+            results = app.maybe_upload_exported_account(
+                account=account, cpa_path=self.local_path, cfg=cfg_none, log_callback=lambda m: None
+            )
+        self.assertEqual(len(cpa_calls), 0)
+        self.assertEqual(len(g2_calls), 0)
+        self.assertIsNone(results["cpa"])
+        self.assertIsNone(results["grok2api"])
 
     def _mint_stub(self, capture):
         def _mint(**kwargs):
